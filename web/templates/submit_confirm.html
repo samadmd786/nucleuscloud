@@ -1,0 +1,20 @@
+
+{% extends "base.html" %}
+
+{% block title %}Analyze{% endblock %}
+
+{% block body %}
+
+    {% include "header.html" %}
+    
+    <div class="container">
+
+        <div class="page-header">
+            <h2>Analysis Request Received</h2>
+        </div>
+
+        <p>Your analysis request was received and assigned ID <a href="{{ url_for('job_details', id=job_id) }}">{{ job_id }}</a></p>
+
+    </div> <!-- container -->
+    
+{% endblock %}

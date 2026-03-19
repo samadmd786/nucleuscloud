@@ -1,0 +1,13 @@
+#!/bin/bash -ex
+cd /home/ubuntu
+
+git clone https://github.com/samadmd786/nucleuscloud.git /home/ubuntu/nucleuscloud
+
+chown -R ubuntu:ubuntu /home/ubuntu/nucleuscloud
+
+pip3 install boto3 pymysql --break-system-packages
+
+cd /home/ubuntu/nucleuscloud/pipeline
+sudo -u ubuntu ./start_webhook.sh
+
+### EOUserData

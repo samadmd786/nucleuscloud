@@ -1,0 +1,11 @@
+#!/bin/bash
+cd /home/ubuntu
+
+git clone https://github.com/samadmd786/nucleuscloud.git /home/ubuntu/nucleuscloud
+
+chown -R ubuntu:ubuntu /home/ubuntu/nucleuscloud
+
+cd /home/ubuntu/nucleuscloud/web
+sudo -u ubuntu ./run_app.sh
+
+### EOUserData

@@ -1,0 +1,19 @@
+#!/bin/bash -ex
+cd /home/ubuntu
+
+git clone https://github.com/samadmd786/nucleuscloud.git /home/ubuntu/nucleuscloud
+
+chown -R ubuntu:ubuntu /home/ubuntu/nucleuscloud
+
+pip3 install boto3 pymysql --break-system-packages
+
+cd /home/ubuntu/nucleuscloud/util/archiver
+sudo -u ubuntu ./start_archiver.sh &
+
+cd /home/ubuntu/nucleuscloud/util/retriever
+sudo -u ubuntu ./start_retriever.sh &
+
+cd /home/ubuntu/nucleuscloud/util/notifier
+sudo -u ubuntu ./start_notifier.sh &
+
+### EOUserData

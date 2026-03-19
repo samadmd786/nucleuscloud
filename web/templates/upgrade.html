@@ -1,0 +1,60 @@
+
+
+{% extends "base.html" %}
+
+{% block title %}Upgrade to Pro{% endblock %}
+
+{% block body %}
+
+    {% include "header.html" %}
+
+    <!-- Captures the user's credit card information and uses Javascript to send to Stripe -->
+    <div class="container">
+
+        <div class="page-header">
+            <h1>Upgrade to Pro</h1>
+        </div>
+
+        <p>Upgrade to a Pro account. Enter your credit card details to complete your upgrade.</p><br />
+
+            <form role="form" action="{{url_for('upgrade')}}" method="post" id="upgrade_form" name="upgrade_submit">
+                <input type="hidden" name="csrf_token" value="{{ csrf_token() }}"/>
+
+                <span class="payment-errors"></span>
+
+                <!-- GET USER CREDIT CARD DETAILS -->
+
+                   <div class="form-group">
+                        <label>Name on Card</label>
+                        <input type="text" class="form-control input-lg required" data-stripe="name" />
+                    </div>
+
+                    <div class="form-group">
+                        <label>Card Number</label>
+                        <input type="text" class="form-control input-lg required" data-stripe="number" />
+                    </div>
+
+                    <div class="form-group">
+                        <label>CVC</label>
+                        <input type="text" class="form-control input-lg required" data-stripe="cvc" />
+                    </div>
+
+                    <div class="form-group">
+                        <label>Expiration Month (MM)</label>
+                        <input type="text" class="form-control input-lg required" data-stripe="exp-month" />
+                    </div>
+
+                    <div class="form-group">
+                        <label>Expiration Year (YYYY)</label>
+                        <input type="text" class="form-control input-lg required" data-stripe="exp-year" />
+                    </div>
+                <br />
+
+                <div class="form-actions">
+                    <input id="bill-me" class="btn btn-lg btn-primary" type="submit" value="Upgrade (your credit card will not be billed)">
+                </div>
+            </form>
+
+    </div> <!-- container -->
+
+{% endblock %}

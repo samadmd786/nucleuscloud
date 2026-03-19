@@ -1,0 +1,588 @@
+AWSTemplateFormatVersion: '2010-09-09'
+Description: 'NucleusCloud Infrastructure: Event-driven genomics pipeline supporting S3, DynamoDB, SQS, SNS, Glacier, Step Functions, Lambda, SES, ELB, ASG, and Route53.'
+
+Parameters:
+  ProjectName:
+    Type: String
+    Default: NucleusCloud
+    Description: 'Base name for resources'
+  DomainName:
+    Type: String
+    Description: 'Your application domain name (e.g., app.example.com)'
+  HostedZoneId:
+    Type: String
+    Description: 'Route53 Hosted Zone ID for your domain'
+  SenderEmail:
+    Type: String
+    Description: 'Email address to verify in SES for application notifications'
+  AmiId:
+    Type: AWS::EC2::Image::Id
+    Description: 'Base AMI ID for instances (e.g., Ubuntu ARM64)'
+  KeyPairName:
+    Type: AWS::EC2::KeyPair::KeyName
+    Description: 'EC2 Key Pair for SSH access'
+  SslCertificateArn:
+    Type: String
+    Description: 'ARN of the SSL wildcard certificate in AWS Certificate Manager'
+  VpcId:
+    Type: AWS::EC2::VPC::Id
+    Description: 'VPC ID where resources will be deployed'
+  SubnetIds:
+    Type: List<AWS::EC2::Subnet::Id>
+    Description: 'List of Subnet IDs for the ASG and ALB (Avoid us-east-1e if constrained)'
+
+Resources:
+
+  # S3 Buckets
+
+  InputBucket:
+    Type: AWS::S3::Bucket
+    Properties:
+      BucketEncryption:
+        ServerSideEncryptionConfiguration:
+          - ServerSideEncryptionByDefault:
+              SSEAlgorithm: AES256
+
+  ResultsBucket:
+    Type: AWS::S3::Bucket
+    Properties:
+      BucketEncryption:
+        ServerSideEncryptionConfiguration:
+          - ServerSideEncryptionByDefault:
+              SSEAlgorithm: AES256
+
+
+  # DynamoDB Table
+
+  JobsTable:
+    Type: AWS::DynamoDB::Table
+    Properties:
+      AttributeDefinitions:
+        - AttributeName: job_id
+          AttributeType: S
+      KeySchema:
+        - AttributeName: job_id
+          KeyType: HASH
+      BillingMode: PAY_PER_REQUEST
+
+
+  # SNS Topics
+
+  JobRequestTopic:
+    Type: AWS::SNS::Topic
+    Properties:
+      TopicName: !Sub "${ProjectName}-JobRequests"
+
+  JobRestoreTopic:
+    Type: AWS::SNS::Topic
+    Properties:
+      TopicName: !Sub "${ProjectName}-JobRestore"
+
+  ArchiverTopic:
+    Type: AWS::SNS::Topic
+    Properties:
+      TopicName: !Sub "${ProjectName}-ArchiveRequests"
+
+
+  # SQS Queues
+
+  JobRequestQueue:
+    Type: AWS::SQS::Queue
+    Properties:
+      QueueName: !Sub "${ProjectName}-JobRequestsQueue"
+      VisibilityTimeout: 300
+
+  JobRestoreQueue:
+    Type: AWS::SQS::Queue
+    Properties:
+      QueueName: !Sub "${ProjectName}-JobRestoreQueue"
+      VisibilityTimeout: 300
+
+
+  # Queue Policies & Subscriptions
+
+  JobRequestQueuePolicy:
+    Type: AWS::SQS::QueuePolicy
+    Properties:
+      Queues:
+        - !Ref JobRequestQueue
+      PolicyDocument:
+        Statement:
+          - Effect: Allow
+            Principal: "*"
+            Action: sqs:SendMessage
+            Resource: !GetAtt JobRequestQueue.Arn
+            Condition:
+              ArnEquals:
+                aws:SourceArn: !Ref JobRequestTopic
+
+  JobRestoreQueuePolicy:
+    Type: AWS::SQS::QueuePolicy
+    Properties:
+      Queues:
+        - !Ref JobRestoreQueue
+      PolicyDocument:
+        Statement:
+          - Effect: Allow
+            Principal: "*"
+            Action: sqs:SendMessage
+            Resource: !GetAtt JobRestoreQueue.Arn
+            Condition:
+              ArnEquals:
+                aws:SourceArn: !Ref JobRestoreTopic
+
+  JobRequestSubscription:
+    Type: AWS::SNS::Subscription
+    Properties:
+      Protocol: sqs
+      TopicArn: !Ref JobRequestTopic
+      Endpoint: !GetAtt JobRequestQueue.Arn
+
+  JobRestoreSubscription:
+    Type: AWS::SNS::Subscription
+    Properties:
+      Protocol: sqs
+      TopicArn: !Ref JobRestoreTopic
+      Endpoint: !GetAtt JobRestoreQueue.Arn
+
+
+  # Glacier Vault
+
+  ArchiveVault:
+    Type: AWS::Glacier::Vault
+    Properties:
+      VaultName: !Sub "${ProjectName}-Vault"
+      Notifications:
+        Events:
+          - ArchiveRetrievalCompleted
+        SNSTopic: !Ref JobRestoreTopic
+
+
+  # Step Functions (Archiver Delay)
+
+  StepFunctionRole:
+    Type: AWS::IAM::Role
+    Properties:
+      AssumeRolePolicyDocument:
+        Statement:
+          - Effect: Allow
+            Principal:
+              Service: states.amazonaws.com
+            Action: sts:AssumeRole
+      Policies:
+        - PolicyName: SNSPublishPolicy
+          PolicyDocument:
+            Statement:
+              - Effect: Allow
+                Action: sns:Publish
+                Resource: !Ref ArchiverTopic
+
+  ArchiverStateMachine:
+    Type: AWS::StepFunctions::StateMachine
+    Properties:
+      StateMachineName: !Sub "${ProjectName}-ArchiveDelay"
+      RoleArn: !GetAtt StepFunctionRole.Arn
+      DefinitionString: !Sub |-
+        {
+          "Comment": "Delays archival for Basic tier users.",
+          "StartAt": "WaitPeriod",
+          "States": {
+            "WaitPeriod": {
+              "Type": "Wait",
+              "SecondsPath": "$.delay_seconds",
+              "Next": "PublishToSNS"
+            },
+            "PublishToSNS": {
+              "Type": "Task",
+              "Resource": "arn:aws:states:::sns:publish",
+              "Parameters": {
+                "TopicArn": "${ArchiverTopic}",
+                "Message.$": "$"
+              },
+              "End": true
+            }
+          }
+        }
+
+
+  # Lambda Restorer Function
+
+  LambdaExecutionRole:
+    Type: AWS::IAM::Role
+    Properties:
+      AssumeRolePolicyDocument:
+        Statement:
+          - Effect: Allow
+            Principal:
+              Service: lambda.amazonaws.com
+            Action: sts:AssumeRole
+      ManagedPolicyArns:
+        - arn:aws:iam::aws:policy/service-role/AWSLambdaBasicExecutionRole
+      Policies:
+        - PolicyName: LambdaRestorerPolicy
+          PolicyDocument:
+            Statement:
+              - Effect: Allow
+                Action:
+                  - s3:PutObject
+                  - glacier:GetJobOutput
+                  - glacier:DeleteArchive
+                  - dynamodb:GetItem
+                  - dynamodb:UpdateItem
+                Resource: "*"
+
+  RestorerFunction:
+    Type: AWS::Lambda::Function
+    Properties:
+      FunctionName: !Sub "${ProjectName}-Restorer"
+      Handler: index.lambda_handler
+      Role: !GetAtt LambdaExecutionRole.Arn
+      Runtime: python3.9
+      Timeout: 120
+      Environment:
+        Variables:
+          JOBS_TABLE: !Ref JobsTable
+          GLACIER_VAULT: !Ref ArchiveVault
+      Code:
+        ZipFile: |
+          import boto3
+          import json
+          import os
+          from botocore.exceptions import ClientError
+          
+          DYNAMODB_TABLE = os.environ.get("JOBS_TABLE")
+          VAULT_NAME = os.environ.get("GLACIER_VAULT")
+          
+          dynamodb = boto3.client('dynamodb')
+          glacier = boto3.client('glacier')
+          s3 = boto3.client('s3')
+          
+          def lambda_handler(event, context):
+              sns_msg = event['Records'][0]['Sns']['Message']
+              glcr_msg = json.loads(sns_msg)
+              
+              job_id = glcr_msg.get('JobDescription')
+              status = glcr_msg.get('StatusCode')
+              archive_id = glcr_msg.get('ArchiveId')
+              glcr_job = glcr_msg.get('JobId')
+              
+              if status != "Succeeded": return
+              
+              db_item = dynamodb.get_item(TableName=DYNAMODB_TABLE, Key={'job_id': {'S': job_id}}).get('Item')
+              if not db_item: return
+              
+              s3_bucket = db_item['s3_results_bucket']['S']
+              s3_key = db_item['s3_key_result_file']['S']
+              
+              file_bytes = glacier.get_job_output(accountId='-', vaultName=VAULT_NAME, jobId=glcr_job)['body'].read()
+              s3.put_object(Bucket=s3_bucket, Key=s3_key, Body=file_bytes)
+              
+              dynamodb.update_item(
+                  TableName=DYNAMODB_TABLE,
+                  Key={'job_id': {'S': job_id}},
+                  UpdateExpression="REMOVE results_file_archive_id, restore_status, restore_tier"
+              )
+              glacier.delete_archive(accountId='-', vaultName=VAULT_NAME, archiveId=archive_id)
+
+  RestorerLambdaInvokePermission:
+    Type: AWS::Lambda::Permission
+    Properties:
+      Action: lambda:InvokeFunction
+      FunctionName: !GetAtt RestorerFunction.Arn
+      Principal: sns.amazonaws.com
+      SourceArn: !Ref JobRestoreTopic
+
+  RestorerLambdaSubscription:
+    Type: AWS::SNS::Subscription
+    Properties:
+      Protocol: lambda
+      TopicArn: !Ref JobRestoreTopic
+      Endpoint: !GetAtt RestorerFunction.Arn
+
+
+  # Load Balancer & Auto Scaling
+  
+  ElbSecurityGroup:
+    Type: AWS::EC2::SecurityGroup
+    Properties:
+      GroupDescription: Allow HTTPS inbound to ELB
+      VpcId: !Ref VpcId
+      SecurityGroupIngress:
+        - IpProtocol: tcp
+          FromPort: 443
+          ToPort: 443
+          CidrIp: 0.0.0.0/0
+
+  WebSecurityGroup:
+    Type: AWS::EC2::SecurityGroup
+    Properties:
+      GroupDescription: Allow ELB to access Web Servers
+      VpcId: !Ref VpcId
+      SecurityGroupIngress:
+        - IpProtocol: tcp
+          FromPort: 4433
+          ToPort: 4433
+          CidrIp: 0.0.0.0/0
+        - IpProtocol: tcp
+          FromPort: 5432
+          ToPort: 5432
+          CidrIp: 0.0.0.0/0
+
+  ApplicationLoadBalancer:
+    Type: AWS::ElasticLoadBalancingV2::LoadBalancer
+    Properties:
+      Name: !Sub "${ProjectName}-WebELB"
+      Subnets: !Ref SubnetIds
+      SecurityGroups:
+        - !Ref ElbSecurityGroup
+      Scheme: internet-facing
+
+  WebTargetGroup:
+    Type: AWS::ElasticLoadBalancingV2::TargetGroup
+    Properties:
+      Name: !Sub "${ProjectName}-WebServers"
+      VpcId: !Ref VpcId
+      Port: 4433
+      Protocol: HTTPS
+      TargetType: instance
+      HealthCheckPath: "/"
+      HealthCheckProtocol: HTTPS
+      HealthCheckIntervalSeconds: 15
+      HealthCheckTimeoutSeconds: 5
+      HealthyThresholdCount: 2
+      UnhealthyThresholdCount: 10
+
+  ElbListener:
+    Type: AWS::ElasticLoadBalancingV2::Listener
+    Properties:
+      LoadBalancerArn: !Ref ApplicationLoadBalancer
+      Port: 443
+      Protocol: HTTPS
+      Certificates:
+        - CertificateArn: !Ref SslCertificateArn
+      DefaultActions:
+        - Type: forward
+          TargetGroupArn: !Ref WebTargetGroup
+
+  WebLaunchTemplate:
+    Type: AWS::EC2::LaunchTemplate
+    Properties:
+      LaunchTemplateName: !Sub "${ProjectName}-WebLaunchTemplate"
+      LaunchTemplateData:
+        ImageId: !Ref AmiId
+        InstanceType: t4g.nano
+        KeyName: !Ref KeyPairName
+        IamInstanceProfile:
+          Arn: !GetAtt AppInstanceProfile.Arn
+        SecurityGroupIds:
+          - !Ref WebSecurityGroup
+        UserData:
+          Fn::Base64: !Sub |
+            #!/bin/bash
+            cd /home/ubuntu
+            git clone https://github.com/samadmd786/nucleuscloud.git /home/ubuntu/nucleuscloud
+            chown -R ubuntu:ubuntu /home/ubuntu/nucleuscloud
+            cd /home/ubuntu/nucleuscloud/web
+            sudo -u ubuntu ./run_app.sh
+            ### EOUserData
+
+  WebAutoScalingGroup:
+    Type: AWS::AutoScaling::AutoScalingGroup
+    Properties:
+      AutoScalingGroupName: !Sub "${ProjectName}-WebASG"
+      VPCZoneIdentifier: !Ref SubnetIds
+      LaunchTemplate:
+        LaunchTemplateId: !Ref WebLaunchTemplate
+        Version: !GetAtt WebLaunchTemplate.LatestVersionNumber
+      TargetGroupARNs:
+        - !Ref WebTargetGroup
+      MinSize: '2'
+      MaxSize: '10'
+      DesiredCapacity: '2'
+      Tags:
+        - Key: Name
+          Value: !Sub "${ProjectName}-Web"
+          PropagateAtLaunch: true
+
+
+  # Worker Load Balancer & Auto Scaling
+  
+  WorkerElbSecurityGroup:
+    Type: AWS::EC2::SecurityGroup
+    Properties:
+      GroupDescription: Allow HTTP inbound to Worker ELB
+      VpcId: !Ref VpcId
+      SecurityGroupIngress:
+        - IpProtocol: tcp
+          FromPort: 80
+          ToPort: 80
+          CidrIp: 0.0.0.0/0
+
+  WorkerSecurityGroup:
+    Type: AWS::EC2::SecurityGroup
+    Properties:
+      GroupDescription: Allow ELB to access Worker Webhook
+      VpcId: !Ref VpcId
+      SecurityGroupIngress:
+        - IpProtocol: tcp
+          FromPort: 5000
+          ToPort: 5000
+          CidrIp: 0.0.0.0/0
+
+  WorkerLoadBalancer:
+    Type: AWS::ElasticLoadBalancingV2::LoadBalancer
+    Properties:
+      Name: !Sub "${ProjectName}-WorkerELB"
+      Subnets: !Ref SubnetIds
+      SecurityGroups:
+        - !Ref WorkerElbSecurityGroup
+      Scheme: internet-facing
+
+  WorkerTargetGroup:
+    Type: AWS::ElasticLoadBalancingV2::TargetGroup
+    Properties:
+      Name: !Sub "${ProjectName}-WorkerServers"
+      VpcId: !Ref VpcId
+      Port: 5000
+      Protocol: HTTP
+      TargetType: instance
+      HealthCheckPath: "/"
+      HealthCheckProtocol: HTTP
+      HealthCheckIntervalSeconds: 15
+      HealthCheckTimeoutSeconds: 5
+      HealthyThresholdCount: 2
+      UnhealthyThresholdCount: 10
+
+  WorkerElbListener:
+    Type: AWS::ElasticLoadBalancingV2::Listener
+    Properties:
+      LoadBalancerArn: !Ref WorkerLoadBalancer
+      Port: 80
+      Protocol: HTTP
+      DefaultActions:
+        - Type: forward
+          TargetGroupArn: !Ref WorkerTargetGroup
+
+  WorkerLaunchTemplate:
+    Type: AWS::EC2::LaunchTemplate
+    Properties:
+      LaunchTemplateName: !Sub "${ProjectName}-WorkerLaunchTemplate"
+      LaunchTemplateData:
+        ImageId: !Ref AmiId
+        InstanceType: t4g.nano
+        KeyName: !Ref KeyPairName
+        IamInstanceProfile:
+          Arn: !GetAtt AppInstanceProfile.Arn
+        SecurityGroupIds:
+          - !Ref WorkerSecurityGroup
+        UserData:
+          Fn::Base64: !Sub |
+            #!/bin/bash
+            cd /home/ubuntu
+            git clone https://github.com/samadmd786/nucleuscloud.git /home/ubuntu/nucleuscloud
+            chown -R ubuntu:ubuntu /home/ubuntu/nucleuscloud
+            cd /home/ubuntu/nucleuscloud/pipeline
+            sudo -u ubuntu ./start_webhook.sh
+            ### EOUserData
+
+  WorkerAutoScalingGroup:
+    Type: AWS::AutoScaling::AutoScalingGroup
+    Properties:
+      AutoScalingGroupName: !Sub "${ProjectName}-WorkerASG"
+      VPCZoneIdentifier: !Ref SubnetIds
+      LaunchTemplate:
+        LaunchTemplateId: !Ref WorkerLaunchTemplate
+        Version: !GetAtt WorkerLaunchTemplate.LatestVersionNumber
+      TargetGroupARNs:
+        - !Ref WorkerTargetGroup
+      MinSize: '2'
+      MaxSize: '10'
+      DesiredCapacity: '2'
+      Tags:
+        - Key: Name
+          Value: !Sub "${ProjectName}-Worker"
+          PropagateAtLaunch: true
+
+
+  # SES and DNS
+  
+  EmailIdentity:
+    Type: AWS::SES::EmailIdentity
+    Properties:
+      EmailIdentity: !Ref SenderEmail
+
+  DnsRecord:
+    Type: AWS::Route53::RecordSet
+    Properties:
+      HostedZoneId: !Ref HostedZoneId
+      Name: !Ref DomainName
+      Type: A
+      AliasTarget:
+        HostedZoneId: !GetAtt ApplicationLoadBalancer.CanonicalHostedZoneID
+        DNSName: !GetAtt ApplicationLoadBalancer.DNSName
+        EvaluateTargetHealth: true
+
+  WorkerDnsRecord:
+    Type: AWS::Route53::RecordSet
+    Properties:
+      HostedZoneId: !Ref HostedZoneId
+      Name: !Sub "api.${DomainName}"
+      Type: A
+      AliasTarget:
+        HostedZoneId: !GetAtt WorkerLoadBalancer.CanonicalHostedZoneID
+        DNSName: !GetAtt WorkerLoadBalancer.DNSName
+        EvaluateTargetHealth: true
+
+
+  # EC2 Instance Profile (For Web & Workers)
+  
+  AppInstanceRole:
+    Type: AWS::IAM::Role
+    Properties:
+      AssumeRolePolicyDocument:
+        Statement:
+          - Effect: Allow
+            Principal:
+              Service: ec2.amazonaws.com
+            Action: sts:AssumeRole
+      Policies:
+        - PolicyName: NucleusCloudAppPolicy
+          PolicyDocument:
+            Statement:
+              - Effect: Allow
+                Action:
+                  - s3:*
+                  - sqs:*
+                  - sns:*
+                  - dynamodb:*
+                  - glacier:*
+                  - states:*
+                  - ses:SendEmail
+                  - ses:SendRawEmail
+                  - secretsmanager:GetSecretValue
+                Resource: "*"
+
+  AppInstanceProfile:
+    Type: AWS::IAM::InstanceProfile
+    Properties:
+      Roles:
+        - !Ref AppInstanceRole
+
+
+Outputs:
+  InputBucketName:
+    Value: !Ref InputBucket
+  ResultsBucketName:
+    Value: !Ref ResultsBucket
+  DynamoTableName:
+    Value: !Ref JobsTable
+  JobRequestsSqsUrl:
+    Value: !Ref JobRequestQueue
+  JobRestoreSqsUrl:
+    Value: !Ref JobRestoreQueue
+  StateMachineArn:
+    Value: !Ref ArchiverStateMachine
+  ApplicationUrl:
+    Value: !Sub "https://${DomainName}"
+  WorkerApiUrl:
+    Value: !Sub "http://api.${DomainName}"

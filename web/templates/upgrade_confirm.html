@@ -1,0 +1,22 @@
+
+{% extends "base.html" %}
+
+{% block title %}Subscribe{% endblock %}
+
+{% block body %}
+
+    {% include "header.html" %}
+
+    <div class="container">
+
+        <div class="page-header">
+            <h1>Subscription Succeeded</h1>
+        </div>
+
+        <p>Thank you for subscribing! Your account has been successfully upgraded to the Pro tier.</p>
+        <p>Any previous Basic tier storage restrictions have been lifted. Your results are now securely stored in S3 for unlimited retention, and any previously archived data is being restored. Please <a href="{{ url_for('jobs_list') }}">click here</a> to view your analysis results.</p>
+        <p>Your subscription account ID is <strong>{{ stripe_id }}</strong>. Please retain this reference number for your records.</p>
+
+    </div> <!-- container -->
+
+{% endblock %}

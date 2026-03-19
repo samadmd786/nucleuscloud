@@ -1,0 +1,76 @@
+
+{%extends "base.html"%}
+
+{%block title%}Home{%endblock%}
+
+{%block body%}
+<!-- Page Header -->
+<header class="intro-header" style="background-image: url({{url_for('static', filename='img/home-bg.jpg')}})">
+    <div class="container">
+        <div class="row">
+            <div class="col-md-10 col-md-offset-1">
+                <div class="site-heading">
+                    <h1>NucleusCloud</h1>
+                    <hr class="small">
+                    <h2>Cloud-native variant analysis pipeline</h2>
+                    <br />
+                    <a class="btn btn-large btn-default" href="/login"><span class="lead"><strong>Sign in to get started</strong></span></a>
+                </div>
+            </div>
+        </div>
+    </div>
+</header>
+
+<!-- Main Content -->
+<div class="container">
+
+    {%include 'messages.html'%}
+
+    <div class="row">
+
+        <div class="col-lg-8 col-lg-offset-2 col-md-10 col-md-offset-1">
+            <div class="post-preview">
+                <a href="{{url_for('upgrade')}}" target="_blank">
+                    <h2 class="post-title">Upgrade to Pro&mdash;unlimited processing power!</h2>
+                </a>
+                <p class="post-subtitle"><strong>Unlimited file sizes.<br />
+                    Unlimited result storage.<br />
+                Automatic restoration of archived results.</strong></p>
+            </div>
+
+            <hr />
+
+            <div class="post-preview">
+                <a href="#" target="_blank">
+                    <h2 class="post-title">What users are saying...</h2>
+                </a>
+                <p class="post-subtitle"><strong>Processed my entire cohort overnight. Incredible!</strong><br />
+                    <small><i>Research Scientist, Boston Biotech</i><br /><br /></small>
+                    <strong>Finally a pipeline that just works. Setup took minutes.</strong><br />
+                    <small><i>Bioinformatician, NYC Genomics Lab</i></small></p>
+            </div>
+
+            <hr />
+
+            <div class="post-preview">
+                <a href="#" target="_blank">
+                    <h2 class="post-title">How NucleusCloud Works</h2>
+                </a>
+                <p class="post-subtitle">Upload a VCF file, and NucleusCloud runs the analysis pipeline on it in the cloud. Results and logs are stored in S3 and accessible via signed URLs. Basic accounts get 150KB file limits with automatic cold storage archival; Pro accounts get unlimited file sizes and permanent result storage.</p>
+            </div>
+
+            <hr />
+
+            <!-- Pager -->
+            <ul class="pager">
+                <li class="next">
+                    <a href="#" target="_blank">Learn more &rarr;</a>
+                </li>
+            </ul>
+        </div>
+
+    </div> <!-- row -->
+
+</div> <!-- container -->
+
+{%endblock%}

@@ -1,0 +1,45 @@
+{% extends "base.html" %}
+
+{% block title %}Job Details{% endblock %}
+
+{% block body %}
+    
+    {% include "header.html" %}
+
+    <div class="container">
+
+        <div class="page-header">
+            <h1>Job Details</h1>
+        </div>
+
+        {% if job %}
+            <p><b>Job ID:</b> {{ job.job_id.S }} </p>
+            <p><b>Submitted:</b> {{job.submit_time}} </p>
+            <p><b>Input File:</b> <a href="{{ job.input_file_url }}">{{ job.input_file_name.S}}</a></p>
+            <p><b>Status:</b> {{job.job_status.S}}</p>
+            {% if job.job_status.S == 'COMPLETED' %}
+                <p><b>Completed:</b> {{job.complete_time}}</p>
+                {% if job.is_archived %}
+                    {% if job.is_restoring %}
+                        {% if job.restore_tier == 'Expedited' %}
+                            <p><b>Result File:</b> Being restored — check back in a few minutes.</p>
+                        {% else %}
+                            <p><b>Result File:</b> Being restored — check back in a few hours.</p>
+                        {% endif %}
+                    {% else %}
+                        <p><b>Result File:</b> <a href="{{ url_for('upgrade') }}">Upgrade to Pro to download</a></p>
+                    {% endif %}
+                {% else %}
+                    <p><b>Result File:</b> <a href="{{job.s3_key_result_file}}">download</a></p>
+                {% endif %}
+                <p><b>Log File:</b> <a href="{{ url_for('job_log', id=job.job_id.S) }}">view</a></p>
+            {% endif %}
+        {% endif %}
+
+        <hr />
+
+        <a href="{{ url_for('jobs_list') }}">&larr; back to jobs</a>
+
+    </div> <!-- container -->
+
+{% endblock %}

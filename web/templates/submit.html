@@ -1,0 +1,66 @@
+{% extends "base.html" %}
+
+{% block title %}Submit Job{% endblock %}
+
+{% block body %}
+
+    {% include "header.html" %}
+
+    <div class="container">
+    
+        <div class="page-header">
+            <h1>Submit VCF File</h1>
+        </div>
+
+        <div class="form-wrapper">
+            <form role="form" action="{{ s3_post.url }}" method="post" enctype="multipart/form-data">
+                <input type="hidden" name="csrf_token" value="{{ csrf_token() }}"/>
+                {% for key, value in s3_post.fields.items() %}
+                <input type="hidden" name="{{ key }}" value="{{ value }}" />
+                {% endfor %}
+
+                <div class="row">
+                    <div class="form-group col-md-6">
+                        <label for="upload">Select VCF Input File</label>
+                        <div class="input-group col-md-12">
+                            <span class="input-group-btn">
+                                <span class="btn btn-default btn-file btn-lg">Browse&hellip; <input type="file" name="file" id="upload-file" /></span>
+                            </span>
+                            <input type="text" class="form-control col-md-6 input-lg" readonly />
+                        </div>
+                    </div>
+                </div>
+
+                <br />
+
+                <div class="form-actions">
+                    <input class="btn btn-lg btn-primary" type="submit" value="Submit" id="submitButton" />
+                </div>
+            </form>
+        </div>
+
+       <script>
+            $('input:submit').attr('disabled', true);
+
+            $(document).on('change', 'input[type="file"]', function() {
+                var fileInput = this;
+                if ($(fileInput).val()) {
+                    if ('{{ role }}' === 'basic_user' && fileInput.files[0].size > 150 * 1024) {
+                        alert('File size exceeds the 150KB limit for Basic accounts. Please upgrade to Pro to process larger files.');
+                        $(fileInput).val('');
+                        $(fileInput).closest('.input-group').find('input[type="text"]').val('');
+                        $('input:submit').attr('disabled', true);
+                        return;
+                    }
+                    $(fileInput).closest('.input-group').find('input[type="text"]').val(fileInput.files[0].name);
+                    $('input:submit').removeAttr('disabled');
+                } else {
+                    $(fileInput).closest('.input-group').find('input[type="text"]').val('');
+                    $('input:submit').attr('disabled', true);
+                }
+            });
+        </script>
+    
+    </div> <!-- container -->
+
+{% endblock %}
